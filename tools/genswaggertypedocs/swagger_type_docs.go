@@ -56,7 +56,11 @@ func main() {
 
 	var docsForTypes []kruntime.KubeTypes
 	if fi, err := os.Stat(*typeSrc); err == nil && !fi.IsDir() {
-		docsForTypes = kruntime.ParseDocumentationFrom(*typeSrc)
+		docs, err := kruntime.ParseDocumentationFrom(*typeSrc)
+		if err != nil {
+			klog.Fatalf("Couldn't parse %v: %v", *typeSrc, err)
+		}
+		docsForTypes = docs
 	} else if err == nil && fi.IsDir() {
 		klog.Fatalf("-s must be a valid file or file glob pattern, not a directory")
 	} else {
@@ -68,7 +72,11 @@ func main() {
 			klog.Fatalf("-s must be a valid file or file glob pattern")
 		}
 		for _, file := range m {
-			docsForTypes = append(docsForTypes, kruntime.ParseDocumentationFrom(file)...)
+			docs, err := kruntime.ParseDocumentationFrom(file)
+			if err != nil {
+				klog.Fatalf("Couldn't parse %v: %v", file, err)
+			}
+			docsForTypes = append(docsForTypes, docs...)
 		}
 	}
 
