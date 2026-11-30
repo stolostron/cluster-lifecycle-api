@@ -16,12 +16,14 @@ func TestConvertTLSProfileToConfig(t *testing.T) {
 		profile        *configv1.TLSSecurityProfile
 		expectedMinTLS uint16
 		expectCiphers  bool
+		expectGroups   bool
 	}{
 		{
 			name:           "Nil profile defaults to TLS 1.2",
 			profile:        nil,
 			expectedMinTLS: tls.VersionTLS12,
 			expectCiphers:  false,
+			expectGroups:   false,
 		},
 		{
 			name: "Old profile uses TLS 1.0",
@@ -30,6 +32,7 @@ func TestConvertTLSProfileToConfig(t *testing.T) {
 			},
 			expectedMinTLS: tls.VersionTLS10,
 			expectCiphers:  true,
+			expectGroups:   true, // predefined profiles carry groups
 		},
 		{
 			name: "Intermediate profile uses TLS 1.2",
@@ -38,6 +41,7 @@ func TestConvertTLSProfileToConfig(t *testing.T) {
 			},
 			expectedMinTLS: tls.VersionTLS12,
 			expectCiphers:  true,
+			expectGroups:   true,
 		},
 		{
 			name: "Modern profile uses TLS 1.3",
@@ -46,6 +50,7 @@ func TestConvertTLSProfileToConfig(t *testing.T) {
 			},
 			expectedMinTLS: tls.VersionTLS13,
 			expectCiphers:  false, // TLS 1.3 doesn't use configurable ciphers
+			expectGroups:   true,
 		},
 		{
 			name: "Custom profile with TLS 1.2",
@@ -63,6 +68,7 @@ func TestConvertTLSProfileToConfig(t *testing.T) {
 			},
 			expectedMinTLS: tls.VersionTLS12,
 			expectCiphers:  true,
+			expectGroups:   false, // this custom profile specifies no groups
 		},
 	}
 
@@ -84,6 +90,83 @@ func TestConvertTLSProfileToConfig(t *testing.T) {
 
 			if !tt.expectCiphers && len(config.CipherSuites) > 0 {
 				t.Errorf("Expected no cipher suites for this profile, got %d", len(config.CipherSuites))
+			}
+
+			if tt.expectGroups && len(config.CurvePreferences) == 0 {
+				t.Error("Expected curve preferences to be configured")
+			}
+
+			if !tt.expectGroups && len(config.CurvePreferences) > 0 {
+				t.Errorf("Expected no curve preferences for this profile, got %d", len(config.CurvePreferences))
+			}
+		})
+	}
+}
+
+func TestGetCurvePreferences(t *testing.T) {
+	tests := []struct {
+		name     string
+		groups   []configv1.TLSGroup
+		expected []tls.CurveID
+	}{
+		{
+			name:     "nil groups",
+			groups:   nil,
+			expected: nil,
+		},
+		{
+			name:   "IANA names",
+			groups: []configv1.TLSGroup{"x25519", "secp256r1", "secp384r1", "secp521r1"},
+			expected: []tls.CurveID{
+				tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521,
+			},
+		},
+		{
+			name:   "OpenShift TLSGroup constants",
+			groups: []configv1.TLSGroup{configv1.TLSGroupX25519, configv1.TLSGroupSecP256r1},
+			expected: []tls.CurveID{
+				tls.X25519, tls.CurveP256,
+			},
+		},
+		{
+			name:   "Go CurveID.String names and short names, case-insensitive",
+			groups: []configv1.TLSGroup{"CurveP256", "P384", "SECP521R1"},
+			expected: []tls.CurveID{
+				tls.CurveP256, tls.CurveP384, tls.CurveP521,
+			},
+		},
+		{
+			name:   "hybrid post-quantum groups",
+			groups: []configv1.TLSGroup{"X25519MLKEM768", "SecP256r1MLKEM768", "secp384r1mlkem1024"},
+			expected: []tls.CurveID{
+				tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024,
+			},
+		},
+		{
+			name:   "unknown group is skipped",
+			groups: []configv1.TLSGroup{"x25519", "FutureGroup"},
+			expected: []tls.CurveID{
+				tls.X25519,
+			},
+		},
+		{
+			name:     "all unknown groups yield nil",
+			groups:   []configv1.TLSGroup{"FutureGroup1", "FutureGroup2"},
+			expected: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := getCurvePreferences(tt.groups)
+
+			if len(result) != len(tt.expected) {
+				t.Fatalf("Expected %d curve preferences, got %d", len(tt.expected), len(result))
+			}
+			for i, expected := range tt.expected {
+				if result[i] != expected {
+					t.Errorf("Expected curve %d to be %v, got %v", i, expected, result[i])
+				}
 			}
 		})
 	}
@@ -376,6 +459,50 @@ func TestGetTLSVersionNameAllVersions(t *testing.T) {
 		result := getTLSVersionName(version)
 		if result != expected {
 			t.Errorf("getTLSVersionName(0x%04x) = %q, expected %q", version, result, expected)
+		}
+	}
+}
+
+// TestGroupTableDriftAgainstOpenShiftEnum asserts the local group name
+// table recognizes every group name the vendored openshift/api can emit: the
+// TLSGroup enum constants plus every group on the predefined profiles. The
+// vendored openshift/api is the authoritative name list for whatever this
+// repo builds against, so an openshift/api bump that introduces a group the
+// table does not know fails here instead of silently narrowing consumers'
+// CurvePreferences at runtime.
+//
+// The constant list mirrors the kubebuilder enum on configv1.TLSGroup (the
+// API server rejects any other value). When an openshift/api bump adds a
+// constant, add it here and to curveIDByGroupName in the same change; the
+// predefined-profiles part below extends itself.
+func TestGroupTableDriftAgainstOpenShiftEnum(t *testing.T) {
+	openshiftGroups := []configv1.TLSGroup{
+		configv1.TLSGroupX25519,
+		configv1.TLSGroupSecP256r1,
+		configv1.TLSGroupSecP384r1,
+		configv1.TLSGroupSecP521r1,
+		configv1.TLSGroupX25519MLKEM768,
+		configv1.TLSGroupSecP256r1MLKEM768,
+		configv1.TLSGroupSecP384r1MLKEM1024,
+	}
+
+	for _, profileType := range []configv1.TLSProfileType{
+		configv1.TLSProfileOldType,
+		configv1.TLSProfileIntermediateType,
+		configv1.TLSProfileModernType,
+	} {
+		spec, ok := configv1.TLSProfiles[profileType]
+		if !ok {
+			t.Fatalf("predefined profile %q missing from configv1.TLSProfiles", profileType)
+		}
+		openshiftGroups = append(openshiftGroups, spec.Groups...)
+	}
+
+	for _, group := range openshiftGroups {
+		curves := getCurvePreferences([]configv1.TLSGroup{group})
+		if len(curves) != 1 {
+			t.Errorf("openshift/api group %q is not recognized by curveIDByGroupName; "+
+				"add it to the table when bumping openshift/api", group)
 		}
 	}
 }
