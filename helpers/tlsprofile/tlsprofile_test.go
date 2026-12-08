@@ -19,11 +19,11 @@ func TestConvertTLSProfileToConfig(t *testing.T) {
 		expectGroups   bool
 	}{
 		{
-			name:           "Nil profile defaults to TLS 1.2",
+			name:           "Nil profile defaults to Intermediate",
 			profile:        nil,
 			expectedMinTLS: tls.VersionTLS12,
-			expectCiphers:  false,
-			expectGroups:   false,
+			expectCiphers:  true,
+			expectGroups:   true,
 		},
 		{
 			name: "Old profile uses TLS 1.0",

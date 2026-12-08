@@ -65,12 +65,19 @@ func GetTLSSecurityProfile(kubeConfig *rest.Config) (*configv1.TLSSecurityProfil
 }
 
 // ConvertTLSProfileToConfig converts an OpenShift TLSSecurityProfile to a Go tls.Config.
-// If profile is nil, returns a secure default configuration with TLS 1.2.
+// A nil profile means the Intermediate profile: an unset tlsSecurityProfile on the
+// APIServer CR defaults to Intermediate on OpenShift, and every guard path that
+// means "no profile is available" (not running on OpenShift, CR read failure)
+// returns before reaching this function — so nil is unambiguous here. Callers
+// that need a conservative fallback for a missing profile should handle that
+// case before calling, as GetTLSConfig does for non-OpenShift clusters.
 // The profile's groups (key exchange groups) are applied as CurvePreferences;
 // when no groups are configured, CurvePreferences is left nil so Go's defaults apply.
 func ConvertTLSProfileToConfig(profile *configv1.TLSSecurityProfile) *tls.Config {
 	if profile == nil {
-		return &tls.Config{MinVersion: tls.VersionTLS12}
+		profile = &configv1.TLSSecurityProfile{
+			Type: configv1.TLSProfileIntermediateType,
+		}
 	}
 
 	var minVersion uint16
